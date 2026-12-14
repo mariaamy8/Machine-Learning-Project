@@ -1,0 +1,29 @@
+{
+    "selected_classes": [
+        "daisy",
+        "rose",
+        "tulip"
+    ],
+    "label_to_idx": {
+        "daisy": 0,
+        "rose": 1,
+        "tulip": 2
+    },
+    "idx_to_label": {
+        "0": "daisy",
+        "1": "rose",
+        "2": "tulip"
+    },
+    "img_size": [
+        128,
+        128
+    ],
+    "n_hog_features": 1764,
+    "n_color_features": 512,
+    "raw_feature_dim": 2276,
+    "pca_feature_dim": 549,
+    "train_samples": 1757,
+    "val_samples": 377,
+    "test_samples": 377,
+    "random_state": 42
+}
