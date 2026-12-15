@@ -1,5 +1,6 @@
 import re, json, joblib, unicodedata
 import numpy as np
+import pandas as pd
 import streamlit as st
 from matplotlib.colors import rgb_to_hsv
 from skimage.feature import hog
@@ -151,3 +152,66 @@ def predict_english(text, model_name, en):
     pred = model.predict([clean])[0]
     probs = dict(zip(model.classes_, model.predict_proba([clean])[0])) if model_name == "Logistic Regression" else None
     return pred, probs
+
+
+
+A_DIR = "part_a_numerical/models"
+A_DATA = "part_a_numerical/Car_details_v3.csv"
+A_MODELS = ["Linear Regression", "KNN (sklearn)", "KNN (from scratch)"]
+
+
+@st.cache_resource
+def load_part_a():
+    return {
+        "meta": joblib.load(f"{A_DIR}/gui_metadata.pkl"),
+        "latest_year": int(pd.read_csv(A_DATA, usecols=["year"])["year"].max()),
+        "preprocessor": joblib.load(f"{A_DIR}/preprocessor.pkl"),
+        "lr": joblib.load(f"{A_DIR}/linear_regression_sklearn.pkl"),
+        "knn_sk": joblib.load(f"{A_DIR}/knn_regressor_sklearn.pkl"),
+        "knn_scratch": joblib.load(f"{A_DIR}/knn_regressor_scratch.pkl"),
+    }
+
+
+def knn_predict_scratch(X_train, y_train, X_query, k, weights="distance", p=1):
+    preds = []
+    for x in X_query:
+        if p == 1:
+            dists = np.sum(np.abs(X_train - x), axis=1)
+        elif p == 2:
+            dists = np.sqrt(np.sum((X_train - x) ** 2, axis=1))
+        else:
+            dists = np.sum(np.abs(X_train - x) ** p, axis=1) ** (1 / p)
+
+        nn_idx = np.argsort(dists)[:k]
+        nn_dists = dists[nn_idx]
+        nn_y = y_train[nn_idx]
+
+        if weights == "uniform":
+            preds.append(np.mean(nn_y))
+        else:
+            if np.any(nn_dists == 0):
+                preds.append(np.mean(nn_y[nn_dists == 0]))
+            else:
+                w = 1.0 / nn_dists
+                preds.append(np.sum(w * nn_y) / np.sum(w))
+    return np.array(preds)
+
+
+def predict_price(car, model_name, a):
+    features = dict(car)
+    features["car_age"] = a["latest_year"] - features.pop("year")
+    row = pd.DataFrame([features])[a["meta"]["feature_cols"]]
+
+    if model_name == "Linear Regression":
+        pkg = a["lr"]
+        pred = pkg["pipeline"].predict(row)[0]
+        if pkg["use_log_target"]:
+            pred = np.expm1(pred)
+    elif model_name == "KNN (sklearn)":
+        pred = a["knn_sk"]["pipeline"].predict(row)[0]
+    else:
+        pkg = a["knn_scratch"]
+        X_query = np.array(a["preprocessor"].transform(row), dtype=float)
+        pred = knn_predict_scratch(pkg["X_train"], pkg["y_train"], X_query, **pkg["best_params"])[0]
+
+    return float(max(pred, 0))
