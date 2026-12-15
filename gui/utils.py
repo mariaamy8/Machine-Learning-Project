@@ -129,8 +129,8 @@ def load_part_c_en():
     stop_words.difference_update({"not", "no", "nor"})
 
     return {
-        "logreg": joblib.load("models/eng_logreg.pkl"),
-        "svm": joblib.load("models/eng_svm.pkl"),
+        "logreg": joblib.load("part_c_text/Models2/eng_logreg.pkl"),
+        "svm": joblib.load("part_c_text/Models2/eng_svm.pkl"),
         "lemmatizer": WordNetLemmatizer(),
         "stop_words": stop_words,
     }
