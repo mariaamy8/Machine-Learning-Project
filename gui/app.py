@@ -1,53 +1,41 @@
 import streamlit as st
 from PIL import Image
-from utils import load_part_b, predict_image
+from utils import load_part_b, predict_image, load_part_c, predict_text
 
-st.set_page_config(page_title="ML Project GUI", layout="centered")
-st.title("Machine Learning Project")
-st.write("Predict car prices, classify flower images, and classify text using our saved models.")
+st.title("ML Project")
+tab1, tab2, tab3 = st.tabs(["Part A: Cars", "Part B: Flowers", "Part C: Arabic Text"])
 
+with tab1:
+    st.header("Car Price Prediction")
+    st.write("Part A will be added once the models are ready.")
 
-@st.cache_resource
-def get_part_b_models():
-    return load_part_b()
+with tab2:
+    st.header("Flower Classification")
+    b = load_part_b()
+    choice = st.selectbox("Model", ["Ensemble", "KNN", "Logistic Regression", "K-Means"])
+    file = st.file_uploader("Upload image", type=["jpg", "jpeg", "png"])
 
-
-tab_a, tab_b, tab_c = st.tabs([
-    "Part A: Numerical (Regression)",
-    "Part B: Images (Classification)",
-    "Part C: Text (Classification)",
-])
-
-with tab_a:
-    st.subheader("Car Price Prediction")
-    st.info("Part A tab will be connected once Part A preprocessing and saved models are finalized.")
-
-with tab_b:
-    st.subheader("Flower Image Classification (daisy, rose, tulip)")
-    b_models = get_part_b_models()
-
-    model_choice = st.selectbox(
-        "Choose Model",
-        ["Ensemble", "KNN", "Logistic Regression", "K-Means"]
-    )
-    uploaded = st.file_uploader("Upload a flower image", type=["jpg", "jpeg", "png"])
-
-    if uploaded is not None:
-        img = Image.open(uploaded)
-        st.image(img, caption="Uploaded Image", width=280)
-
-        if st.button("Predict Flower", key="btn_b"):
-            pred, probs, note = predict_image(img, model_choice, b_models)
-            st.success(f"Predicted Class: **{pred}**")
-
-            if note:
-                st.caption(note)
+    if file is not None:
+        img = Image.open(file)
+        st.image(img, width=250)
+        if st.button("Predict", key="b_btn"):
+            pred, probs = predict_image(img, choice, b)
+            st.success(f"Prediction: {pred}")
             if probs:
-                st.write("Class Probabilities:")
                 for cls, p in probs.items():
                     st.write(f"{cls}: {p * 100:.1f}%")
                     st.progress(float(p))
 
-with tab_c:
-    st.subheader("Text Classification")
-    st.info("Part C tab will be connected once Part C preprocessing and saved models are finalized.")
+with tab3:
+    st.header("Arabic Text Classification")
+    c = load_part_c()
+    choice = st.selectbox("Model", ["Logistic Regression", "Linear SVM"], key="c_model")
+    text = st.text_area("Write Arabic text here", height=150)
+
+    if st.button("Predict", key="c_btn") and text.strip():
+        pred, probs = predict_text(text, choice, c)
+        st.success(f"Category: {pred}")
+        if probs:
+            for cls, p in probs.items():
+                st.write(f"{cls}: {p * 100:.1f}%")
+                st.progress(float(p))

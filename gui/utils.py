@@ -1,107 +1,153 @@
-import json
-import joblib
+import re, json, joblib, unicodedata
 import numpy as np
-from pathlib import Path
-from PIL import Image
+import streamlit as st
 from matplotlib.colors import rgb_to_hsv
 from skimage.feature import hog
+import nltk
+from nltk import pos_tag
+from nltk.tokenize import word_tokenize
+from nltk.stem import WordNetLemmatizer
+from nltk.corpus import wordnet, stopwords
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-PART_B_MODELS = BASE_DIR / "part_b_images" / "models"
+B_DIR = "part_b_images/models"
+C_DIR = "Arabic_Text_Classification_ML/models"
+
+ARABIC_CLASSES = ["Culture", "Finance", "Medical", "Politics", "Religion", "Sports", "Tech"]
+ALEF_MAP = str.maketrans({'أ': 'ا', 'إ': 'ا', 'آ': 'ا'})
+DIGIT_MAP = str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')
+url_pattern = re.compile(r'https?://\S+|www\.\S+')
 
 
+@st.cache_resource
 def load_part_b():
-    with open(PART_B_MODELS / "metadata.json", "r") as f:
+    with open(f"{B_DIR}/metadata.json") as f:
         meta = json.load(f)
-
     return {
         "meta": meta,
-        "scaler": joblib.load(PART_B_MODELS / "scaler.pkl"),
-        "weights": np.load(PART_B_MODELS / "feature_weights.npy"),
-        "pca": joblib.load(PART_B_MODELS / "pca.pkl"),
-        "logreg": joblib.load(PART_B_MODELS / "logreg_model.pkl"),
-        "knn": joblib.load(PART_B_MODELS / "knn_model.pkl"),
-        "kmeans": joblib.load(PART_B_MODELS / "kmeans_model.pkl"),
-        "ensemble": joblib.load(PART_B_MODELS / "ensemble_model.pkl"),
+        "scaler": joblib.load(f"{B_DIR}/scaler.pkl"),
+        "weights": np.load(f"{B_DIR}/feature_weights.npy"),
+        "pca": joblib.load(f"{B_DIR}/pca.pkl"),
+        "logreg": joblib.load(f"{B_DIR}/logreg_model.pkl"),
+        "knn": joblib.load(f"{B_DIR}/knn_model.pkl"),
+        "kmeans": joblib.load(f"{B_DIR}/kmeans_model.pkl"),
+        "ensemble": joblib.load(f"{B_DIR}/ensemble_model.pkl"),
     }
 
 
-def square_crop(img):
+def extract_features(img, img_size):
     w, h = img.size
     s = min(w, h)
-    return img.crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2))
-
-
-def hsv_hist(patch, bins):
-    hist, _ = np.histogramdd(patch.reshape(-1, 3), bins=bins, range=[(0, 1)] * 3)
-    return np.sqrt(hist.ravel() / (hist.sum() + 1e-8))
-
-
-def extract_image_features(img, img_size):
-    img = square_crop(img.convert("RGB")).resize(tuple(img_size))
+    img = img.convert("RGB").crop(((w - s) // 2, (h - s) // 2, (w + s) // 2, (h + s) // 2)).resize(tuple(img_size))
     arr = np.asarray(img, dtype=np.float32) / 255.0
     gray = np.asarray(img.convert("L"), dtype=np.float32) / 255.0
 
-    hog_feats = hog(
-        gray, orientations=9, pixels_per_cell=(16, 16),
-        cells_per_block=(2, 2), block_norm="L2-Hys"
-    )
+    hog_f = hog(gray, orientations=9, pixels_per_cell=(16, 16), cells_per_block=(2, 2), block_norm="L2-Hys")
 
     hsv = rgb_to_hsv(arr)
     H, W, _ = hsv.shape
-    color_feats = np.concatenate([
-        hsv_hist(hsv[H//4:3*H//4, W//4:3*W//4], (8, 4, 4)),
-        hsv_hist(hsv[:H//2, :W//2], (6, 4, 4)),
-        hsv_hist(hsv[:H//2, W//2:], (6, 4, 4)),
-        hsv_hist(hsv[H//2:, :W//2], (6, 4, 4)),
-        hsv_hist(hsv[H//2:, W//2:], (6, 4, 4)),
-    ])
-    return np.concatenate([hog_feats, color_feats]).reshape(1, -1)
+    patches = [
+        (hsv[H//4:3*H//4, W//4:3*W//4], (8, 4, 4)),
+        (hsv[:H//2, :W//2], (6, 4, 4)), (hsv[:H//2, W//2:], (6, 4, 4)),
+        (hsv[H//2:, :W//2], (6, 4, 4)), (hsv[H//2:, W//2:], (6, 4, 4)),
+    ]
+    color_f = []
+    for p, bins in patches:
+        hist, _ = np.histogramdd(p.reshape(-1, 3), bins=bins, range=[(0, 1)] * 3)
+        color_f.append(np.sqrt(hist.ravel() / (hist.sum() + 1e-8)))
 
-
-def get_n_pca(pkg):
-    if "n_pca" in pkg:
-        return pkg["n_pca"]
-    feat = pkg.get("params", {}).get("features", "")
-    if feat.startswith("PCA-") and feat != "PCA-All":
-        return int(feat.split("-")[1])
-    return None
+    return np.concatenate([hog_f] + color_f).reshape(1, -1)
 
 
 def predict_image(img, model_name, b):
     classes = b["meta"]["selected_classes"]
-    raw = extract_image_features(img, b["meta"]["img_size"])
-    scaled = b["scaler"].transform(raw) * b["weights"]
-    x_pca = b["pca"].transform(scaled)
+    x_pca = b["pca"].transform(b["scaler"].transform(extract_features(img, b["meta"]["img_size"])) * b["weights"])
 
     if model_name in ("Logistic Regression", "KNN"):
         pkg = b["logreg"] if model_name == "Logistic Regression" else b["knn"]
-        n = get_n_pca(pkg)
-        use_raw = pkg.get("params", {}).get("features") == "No-PCA"
-        x_in = scaled if use_raw else (x_pca[:, :n] if n else x_pca)
-        probs = pkg["model"].predict_proba(x_in)[0]
-        pred = classes[int(np.argmax(probs))]
-        return pred, dict(zip(classes, probs.tolist())), None
+        n = int(pkg["params"]["features"].split("-")[1])
+        probs = pkg["model"].predict_proba(x_pca[:, :n])[0]
+        return classes[np.argmax(probs)], dict(zip(classes, probs))
 
     if model_name == "K-Means":
         pkg = b["kmeans"]
-        cluster = int(pkg["model"].predict(x_pca[:, :pkg["n_pca"]])[0])
-        mapping = {int(k): int(v) for k, v in pkg["mapping"].items()}
-        pred = classes[mapping[cluster]]
-        return pred, None, f"Cluster {cluster} -> {pred}"
+        c = pkg["model"].predict(x_pca[:, :pkg["n_pca"]])[0]
+        return f"{classes[pkg['mapping'][c]]} (Cluster {c})", None
 
-    # Ensemble (supports both dict-based Voting/Stacking and sklearn estimator)
     ens = b["ensemble"]
-    if "model" in ens:
-        probs = ens["model"].predict_proba(x_pca)[0]
-    else:
-        p_lr = b["logreg"]["model"].predict_proba(x_pca[:, :ens["lr_n_pca"]])
-        p_knn = b["knn"]["model"].predict_proba(x_pca[:, :ens["knn_n_pca"]])
-        if ens["type"] == "voting":
-            w = ens["w_lr"]
-            probs = (w * p_lr + (1 - w) * p_knn)[0]
-        else:
-            probs = ens["meta_model"].predict_proba(np.hstack([p_lr, p_knn]))[0]
+    p_lr = b["logreg"]["model"].predict_proba(x_pca[:, :ens["lr_n_pca"]])
+    p_knn = b["knn"]["model"].predict_proba(x_pca[:, :ens["knn_n_pca"]])
+    probs = (ens["w_lr"] * p_lr + (1 - ens["w_lr"]) * p_knn)[0] if ens["type"] == "voting" else ens["meta_model"].predict_proba(np.hstack([p_lr, p_knn]))[0]
+    return classes[np.argmax(probs)], dict(zip(classes, probs))
 
-    pred = classes[int(np.argmax(probs))]
-    return pred, dict(zip(classes, probs.tolist())), None
+
+def clean_arabic_text(text):
+    text = unicodedata.normalize("NFKC", str(text))
+    text = url_pattern.sub(' ', text).translate(ALEF_MAP).translate(DIGIT_MAP).replace('ى', 'ي').replace('ة', 'ه')
+    chars = [
+        ' ' if unicodedata.category(ch).startswith('P') else ch
+        for ch in text
+        if not ((unicodedata.category(ch) == 'Mn' and 'ARABIC' in unicodedata.name(ch, '')) or ch == 'ـ')
+    ]
+    return ' '.join(''.join(chars).split())
+
+
+@st.cache_resource
+def load_part_c():
+    return {
+        "tfidf": joblib.load(f"{C_DIR}/arabic_tfidf_vectorizer.pkl"),
+        "logreg": joblib.load(f"{C_DIR}/arabic_logistic_regression_model.pkl")["model"],
+        "svm": joblib.load(f"{C_DIR}/arabic_svm_model.pkl")["model"],
+    }
+
+
+def predict_text(text, model_name, c):
+    vec = c["tfidf"].transform([clean_arabic_text(text)])
+    model = c["logreg"] if model_name == "Logistic Regression" else c["svm"]
+    pred = model.predict(vec)[0]
+    probs = dict(zip(model.classes_, model.predict_proba(vec)[0])) if model_name == "Logistic Regression" else None
+
+    return pred, probs
+
+def get_wordnet_pos(tag):
+    if tag.startswith("J"):
+        return wordnet.ADJ
+    elif tag.startswith("V"):
+        return wordnet.VERB
+    elif tag.startswith("N"):
+        return wordnet.NOUN
+    elif tag.startswith("R"):
+        return wordnet.ADV
+    return wordnet.NOUN
+
+
+@st.cache_resource
+def load_part_c_en():
+    for pkg in ["punkt_tab", "averaged_perceptron_tagger_eng", "wordnet", "omw-1.4", "stopwords"]:
+        nltk.download(pkg, quiet=True)
+
+    stop_words = set(stopwords.words("english"))
+    stop_words.difference_update({"not", "no", "nor"})
+
+    return {
+        "logreg": joblib.load("models/eng_logreg.pkl"),
+        "svm": joblib.load("models/eng_svm.pkl"),
+        "lemmatizer": WordNetLemmatizer(),
+        "stop_words": stop_words,
+    }
+
+
+def clean_english_text(text, lemmatizer, stop_words):
+    text = text.lower()
+    text = re.sub(r"[^\w\s]", "", text)
+    text = re.sub(r"\d+", "", text)
+    words = word_tokenize(text)
+    lemmas = [lemmatizer.lemmatize(w, pos=get_wordnet_pos(t)) for w, t in pos_tag(words)]
+    return " ".join(w for w in lemmas if w not in stop_words)
+
+
+def predict_english(text, model_name, en):
+    clean = clean_english_text(text, en["lemmatizer"], en["stop_words"])
+    model = en["logreg"] if model_name == "Logistic Regression" else en["svm"]
+    pred = model.predict([clean])[0]
+    probs = dict(zip(model.classes_, model.predict_proba([clean])[0])) if model_name == "Logistic Regression" else None
+    return pred, probs
